@@ -83,6 +83,14 @@ def main():
     p.add_argument("--aux_every", type=int, default=2, help="tinh L_leak / L_cover moi N buoc")
     p.add_argument("--max_out_pct", type=float, default=20.0,
                    help="khung của vật không đáng tin (hull cụt / rỗng) nếu > tỉ lệ này Gaussian quan sát được nằm ngoài khung > 0.5 cm: không ép")
+    p.add_argument("--cuacd_dir", default="", help="opt-in: frame_mesh.py output dir containing <obj>/convex_planes_*.npz")
+    p.add_argument("--cuacd_replace_edt", type=int, default=0, help="1: replace EDT L_bound with analytical CuACD center loss")
+    p.add_argument("--lam_cuacd_ellip", type=float, default=0.0, help="opt-in: seam-free 6-endpoint k-sigma ellipsoid containment weight")
+    p.add_argument("--cuacd_kappa", type=float, default=2.0)
+    p.add_argument("--cuacd_slack_cm", type=float, default=0.125)
+    p.add_argument("--cuacd_beta_cm", type=float, default=0.25)
+    p.add_argument("--cuacd_ramp", type=int, default=250)
+    p.add_argument("--cuacd_max_samples", type=int, default=2048)
     args = get_combined_args(p)
     out = Path(args.out)
     (out / "ckpt").mkdir(parents=True, exist_ok=True); (out / "preview").mkdir(exist_ok=True)
@@ -118,6 +126,14 @@ def main():
         z = np.load(mold / "frame" / f"{n}.npz")
         fd.append(FrameDist(z["xyz"].astype(np.float64), float(z["voxel"]), args.margin_cm / cm))
     oid_t = torch.tensor(oid, device="cuda")
+
+    cuacd_planes = {}
+    if args.cuacd_dir:
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        from cuacd_loss import load_scene_cuacd_planes
+        cuacd_planes = load_scene_cuacd_planes(args.cuacd_dir, names, device="cuda")
+        log(f"CuACD planes loaded for {len(cuacd_planes)}/{len(names)} objects (replace_edt={args.cuacd_replace_edt}, lam_ellip={args.lam_cuacd_ellip})")
 
     def d_out_cm(xyz):
         d = torch.zeros(len(xyz), device="cuda")
@@ -280,14 +296,51 @@ def main():
             lb = torch.zeros((), device="cuda")
             if args.lam_bound > 0:
                 xyz = g.get_xyz[objm]
-                d = torch.zeros(len(xyz), device="cuda")
+                opa = g.get_opacity[objm].squeeze(-1)
                 oo = oid_t[objm]
-                for i, f in enumerate(fd):
+                if args.cuacd_replace_edt and cuacd_planes:
+                    lb_sum = xyz.new_zeros(())
+                    for i, f in enumerate(fd):
+                        m = oo == i
+                        if m.any():
+                            if i in cuacd_planes:
+                                lb_sum = lb_sum + cuacd_planes[i].center_loss(
+                                    xyz[m], opa[m], slack_cm=args.cuacd_slack_cm, beta_cm=args.cuacd_beta_cm
+                                ) * m.sum()
+                            else:
+                                lb_sum = lb_sum + (opa[m] * (f(xyz[m]) * cm)).sum()
+                    lb = lb_sum / max(len(xyz), 1)
+                else:
+                    d = torch.zeros(len(xyz), device="cuda")
+                    for i, f in enumerate(fd):
+                        m = oo == i
+                        if m.any():
+                            d[m] = f(xyz[m]) * cm
+                    lb = (opa * d).mean()
+                loss = loss + args.lam_bound * lb
+            if args.lam_cuacd_ellip > 0 and cuacd_planes:
+                ramp = min(1.0, float(it - start) / max(float(args.cuacd_ramp), 1.0))
+                xyz = g.get_xyz[objm]
+                sc = g.get_scaling[objm]
+                qt = g.get_rotation[objm]
+                opa = g.get_opacity[objm].squeeze(-1)
+                oo = oid_t[objm]
+                le_sum = xyz.new_zeros(())
+                le_cnt = 0
+                for i in cons_ids:
+                    if i not in cuacd_planes:
+                        continue
                     m = oo == i
                     if m.any():
-                        d[m] = f(xyz[m]) * cm
-                lb = (g.get_opacity[objm].squeeze(-1) * d).mean()
-                loss = loss + args.lam_bound * lb
+                        ni = int(m.sum().item())
+                        le_sum = le_sum + cuacd_planes[i].ellipsoid_loss(
+                            xyz[m], sc[m], qt[m], opa[m],
+                            kappa=args.cuacd_kappa, slack_cm=args.cuacd_slack_cm,
+                            beta_cm=args.cuacd_beta_cm, max_samples=args.cuacd_max_samples,
+                        ) * ni
+                        le_cnt += ni
+                if le_cnt > 0:
+                    loss = loss + (args.lam_cuacd_ellip * ramp) * (le_sum / le_cnt)
             # L_leak / L_cover: alpha rieng vat i (Gaussian khac van che, mau 0) so voi mask SAM 3 cua vat i tren view nay.
             # Gradient cua phan nay chi giu cho Gaussian cua vat i (khong de vat khac che bot / lam trong suot de ha loss).
             if use_aux and cons_ids and it % args.aux_every == 0:

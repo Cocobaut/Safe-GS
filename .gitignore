@@ -261,3 +261,40 @@ share/
 MUJOCO_LOG.TXT
 logs_amodal3r_check.txt
 report_bundle/
+
+# ------------------------------------------------------------------------------
+# 11. CuACD, 3D Mesh / Physics Exports, WebGL 360 HTML Viewers & Heavy Archives
+# ------------------------------------------------------------------------------
+*_360.html
+*_viewer*.html
+hull_viewer*.html
+*.stl
+*.glb
+*.gltf
+*.fbx
+*.dae
+*.mtl
+*.off
+*.exr
+*.hdr
+*.usd
+*.usda
+*.usdc
+*.usdz
+*.msh
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.zst
+cuacd_hull/
+mesh_cuacd/
+visibility_mold/
+visibility_mold_s3/
+cuacd_3dgs_demo/
+cuacd_clean_3dgs_all15/
+teatime_sam2_cuacd10/
+rest.xml
+rest_coll_*.obj
+convex_planes_*.npz

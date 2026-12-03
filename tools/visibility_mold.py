@@ -27,7 +27,10 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "Based_Model" / "CoMe" / "scene"))
+for _rel in ("Based_Model/CoMe/scene", "Based_Model/GOF/scene", "Based_Model/3dgic/scene", "Based_Model/Split_and_Splat/scene"):
+    if (ROOT / _rel / "colmap_loader.py").exists():
+        sys.path.insert(0, str(ROOT / _rel))
+        break
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from colmap_loader import read_extrinsics_binary, read_intrinsics_binary, qvec2rotmat  # noqa: E402
 from support_graph import read_ply_gauss, read_ply_xyz  # noqa: E402

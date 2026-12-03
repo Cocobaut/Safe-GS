@@ -267,6 +267,18 @@ def training(
     fds = [HullDist(hull_dir / f"hull_{n}.ply") for n in names]
     print(f"[Safe-GS Joint] Loaded {sum(f.valid for f in fds)}/{n_obj} object hulls, mpu={mpu:.4f}")
 
+    cuacd_planes = {}
+    cuacd_owner = None
+    if safegs_args.safegs_cuacd_dir:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from cuacd_loss import load_scene_cuacd_planes, CuACDSceneOwnership
+        cuacd_planes = load_scene_cuacd_planes(safegs_args.safegs_cuacd_dir, names, device="cuda")
+        if cuacd_planes and safegs_args.safegs_cuacd_hull_own:
+            cuacd_owner = CuACDSceneOwnership(cuacd_planes)
+        print(f"[Safe-GS Joint] Loaded CuACD planes for {len(cuacd_planes)}/{n_obj} objects "
+              f"(replace_edt={safegs_args.safegs_cuacd_replace_edt}, hull_own={safegs_args.safegs_cuacd_hull_own}, "
+              f"lam_ellip={safegs_args.safegs_lam_cuacd_ellip}, lam_opa_out={safegs_args.safegs_lam_cuacd_opa_out})")
+
     labels_dir = Path(safegs_args.safegs_labels)
     lab_cache = {}
     for v in trainCameras:
@@ -287,11 +299,12 @@ def training(
     reliable = np.zeros(n_obj, dtype=bool)
     cons_mask = None
     ghost_mask = None
+    floater_mask = None
     cons_ids = []
     rng = random.Random(42)
 
     def refresh_labels(it_num: int, stride: int = 4):
-        nonlocal oid_t, reliable, cons_mask, ghost_mask, cons_ids
+        nonlocal oid_t, reliable, cons_mask, ghost_mask, floater_mask, cons_ids
         lab, fg_max_share, sup_share = vote_assign_fg_present(
             gaussians, trainCameras, pipe, background, splat_args,
             lab_cache, gid_t, n_obj,
@@ -302,6 +315,18 @@ def training(
         oid_t = torch.from_numpy(lab).cuda()
         with torch.no_grad():
             xyz = gaussians.get_xyz
+            floater_mask = torch.zeros(len(oid_t), dtype=torch.bool, device="cuda")
+            if cuacd_owner is not None:
+                # Strict 3D CuACD hull ownership:
+                #   1. Inside hull k* -> exclusively attribute k* (zero multi-attribute mixing)
+                #   2. 2D-voted fg splat outside hull by > pull_band_cm -> demote from object & suppress opacity
+                h_own, h_cm = cuacd_owner.assign_owner(xyz, margin_cm=safegs_args.safegs_cuacd_slack_cm, bg_id=-1)
+                in_any = h_own >= 0
+                voted_fg = (oid_t >= 0) & (oid_t < n_obj)
+                outside_far = voted_fg & (~in_any) & (h_cm > safegs_args.safegs_cuacd_pull_band_cm)
+                floater_mask = outside_far & (sup_share < 0.35)
+                oid_t = torch.where(in_any, h_own, oid_t)
+                oid_t = torch.where(outside_far, torch.full_like(oid_t, -1), oid_t)
             reliable = np.zeros(n_obj, dtype=bool)
             out_pcts = []
             for k in range(n_obj):
@@ -421,19 +446,87 @@ def training(
         # Safe-GS L_bound (on reliable foreground objects)
         if safegs_active and safegs_args.safegs_lam_bound > 0 and cons_mask is not None and cons_mask.any():
             xyz_c = gaussians.get_xyz[cons_mask]
+            opa_c = gaussians.get_opacity[cons_mask].squeeze(-1)
             oo = oid_t[cons_mask]
-            d_c = torch.zeros(len(xyz_c), device="cuda")
+            if safegs_args.safegs_cuacd_replace_edt and cuacd_planes:
+                lb_sum = xyz_c.new_zeros(())
+                for k in cons_ids:
+                    mk = oo == k
+                    if mk.any():
+                        if k in cuacd_planes:
+                            if safegs_args.safegs_cuacd_hull_own:
+                                lb_sum = lb_sum + cuacd_planes[k].banded_center_loss(
+                                    xyz_c[mk], opa_c[mk],
+                                    slack_cm=safegs_args.safegs_cuacd_slack_cm,
+                                    pull_band_cm=safegs_args.safegs_cuacd_pull_band_cm,
+                                    beta_cm=safegs_args.safegs_cuacd_beta_cm,
+                                ) * mk.sum()
+                            else:
+                                lb_sum = lb_sum + cuacd_planes[k].center_loss(
+                                    xyz_c[mk], opa_c[mk],
+                                    slack_cm=safegs_args.safegs_cuacd_slack_cm,
+                                    beta_cm=safegs_args.safegs_cuacd_beta_cm,
+                                ) * mk.sum()
+                        else:
+                            lb_sum = lb_sum + (opa_c[mk] * (fds[k](xyz_c[mk]) * cm)).sum()
+                lb = lb_sum / max(len(xyz_c), 1)
+            else:
+                d_c = torch.zeros(len(xyz_c), device="cuda")
+                for k in cons_ids:
+                    mk = oo == k
+                    if mk.any():
+                        d_c[mk] = fds[k](xyz_c[mk]) * cm
+                lb = (opa_c * d_c).mean()
+            loss = loss + safegs_args.safegs_lam_bound * lb
+
+        # Safe-GS L_ellip_cuacd (seam-free anisotropic 6-endpoint k-sigma ellipsoid containment)
+        if (
+            safegs_active
+            and safegs_args.safegs_lam_cuacd_ellip > 0
+            and cuacd_planes
+            and cons_mask is not None
+            and cons_mask.any()
+            and iteration >= safegs_args.safegs_cuacd_from_iter
+        ):
+            ramp = min(1.0, float(iteration - safegs_args.safegs_cuacd_from_iter + 1) / max(float(safegs_args.safegs_cuacd_ramp), 1.0))
+            xyz_c = gaussians.get_xyz[cons_mask]
+            sc_c = gaussians.get_scaling[cons_mask]
+            qt_c = gaussians.get_rotation[cons_mask]
+            opa_c = gaussians.get_opacity[cons_mask].squeeze(-1)
+            oo = oid_t[cons_mask]
+            le_sum = xyz_c.new_zeros(())
+            le_cnt = 0
             for k in cons_ids:
+                if k not in cuacd_planes:
+                    continue
                 mk = oo == k
                 if mk.any():
-                    d_c[mk] = fds[k](xyz_c[mk]) * cm
-            lb = (gaussians.get_opacity[cons_mask].squeeze(-1) * d_c).mean()
-            loss = loss + safegs_args.safegs_lam_bound * lb
+                    nk = int(mk.sum().item())
+                    le_sum = le_sum + cuacd_planes[k].ellipsoid_loss(
+                        xyz_c[mk], sc_c[mk], qt_c[mk], opa_c[mk],
+                        kappa=safegs_args.safegs_cuacd_kappa,
+                        slack_cm=safegs_args.safegs_cuacd_slack_cm,
+                        beta_cm=safegs_args.safegs_cuacd_beta_cm,
+                        max_samples=safegs_args.safegs_cuacd_max_samples,
+                    ) * nk
+                    le_cnt += nk
+            if le_cnt > 0:
+                loss = loss + (safegs_args.safegs_lam_cuacd_ellip * ramp) * (le_sum / le_cnt)
 
         # Safe-GS L_ghost (suppress unlabeled boundary floaters near object hulls without touching table/other objects)
         if safegs_active and safegs_args.safegs_lam_ghost > 0 and ghost_mask is not None and ghost_mask.any():
             l_ghost = gaussians.get_opacity[ghost_mask].mean()
             loss = loss + safegs_args.safegs_lam_ghost * l_ghost
+
+        # Safe-GS L_opa_out (suppress far out-of-hull leaked floaters so opacity pruning deletes them)
+        if (
+            safegs_active
+            and safegs_args.safegs_lam_cuacd_opa_out > 0
+            and floater_mask is not None
+            and floater_mask.any()
+        ):
+            l_opa_out = gaussians.get_opacity[floater_mask].mean()
+            loss = loss + safegs_args.safegs_lam_cuacd_opa_out * l_opa_out
 
         # Safe-GS L_leak + L_cover (aux step, gradients masked to selected object k)
         if (
@@ -579,6 +672,18 @@ if __name__ == "__main__":
     parser.add_argument("--safegs_lam_ghost", type=float, default=0.0)
     parser.add_argument("--safegs_max_out_pct", type=float, default=20.0)
     parser.add_argument("--safegs_mpu", type=float, default=0.0)
+    parser.add_argument("--safegs_cuacd_dir", type=str, default="", help="opt-in: frame_mesh.py output dir containing <obj>/convex_planes_*.npz")
+    parser.add_argument("--safegs_cuacd_replace_edt", type=int, default=0, help="1: replace EDT L_bound with analytical CuACD center loss")
+    parser.add_argument("--safegs_cuacd_hull_own", type=int, default=0, help="1: enforce exclusive 3D CuACD hull ownership + banded pull + far-floater suppression")
+    parser.add_argument("--safegs_cuacd_pull_band_cm", type=float, default=2.0, help="Max outside distance (cm) pulled inward; farther floaters are demoted/pruned")
+    parser.add_argument("--safegs_lam_cuacd_opa_out", type=float, default=0.0, help="Opacity suppression weight on far out-of-hull floaters")
+    parser.add_argument("--safegs_lam_cuacd_ellip", type=float, default=0.0, help="opt-in: seam-free 6-endpoint k-sigma ellipsoid containment weight")
+    parser.add_argument("--safegs_cuacd_kappa", type=float, default=2.0)
+    parser.add_argument("--safegs_cuacd_slack_cm", type=float, default=0.125)
+    parser.add_argument("--safegs_cuacd_beta_cm", type=float, default=0.25)
+    parser.add_argument("--safegs_cuacd_from_iter", type=int, default=15_000)
+    parser.add_argument("--safegs_cuacd_ramp", type=int, default=500)
+    parser.add_argument("--safegs_cuacd_max_samples", type=int, default=2048)
 
     args = parser.parse_args(sys.argv[1:])
     args.save_iterations.append(args.iterations)
