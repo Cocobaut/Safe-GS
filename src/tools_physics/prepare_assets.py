@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--mode", default=None, choices=["articulated", "flex", "rigid"])
     ap.add_argument("--sim-scale", type=float, default=None)
     ap.add_argument("--gs-camera", default=None, help="img_name of the capture view used for the 3DGS video")
+    ap.add_argument("--vlm-physics", action="store_true", help="estimate mode/mass/friction via VLM + watertight mesh volume")
+    ap.add_argument("--vlm-model", default=None, help="override VLM model name (default: gemini-2.5-flash / gpt-4o-mini)")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     t0 = time.time()
@@ -103,6 +105,18 @@ def main():
     import cv2
     cv2.imwrite(str(A / "object_tex.png"), tex[..., ::-1])
     pio.write_obj(A / "object.obj", V, F, uv, N)
+
+    # Optional zero-shot VLM physical property estimation (mode, mass = rho * fill * V, friction)
+    if args.vlm_physics or cfg.get("vlm_estimate"):
+        import vlm_physics as vp
+        est = vp.estimate_physical_properties(run, V, F, out_dir=out, model=args.vlm_model)
+        if est is not None:
+            if args.mode is None:
+                cfg["mode"] = est["mode"]
+            cfg["object_mass"] = est["object_mass"]
+            cfg["friction"] = est["friction"]
+            cfg["flex_young"] = est["flex_young"]
+            cfg["vlm_prediction"] = est
 
     mode = cfg["mode"]
     zh = lo[2] + 0.5 * H
@@ -355,7 +369,8 @@ def build_mjcf(obj, rob, cams, cfg, s):
     turret_z = sh[2] - S(0.08) - base[2]
     col_lo, col_hi = S(0.33), turret_z - S(0.15)
     mass = float(cfg["object_mass"])
-    fric = 'condim="4" friction="1.2 0.02 0.005" solref="0.004 1" solimp="0.9 0.95 0.001 0.5 2"'
+    mu = float(cfg.get("friction", 1.2))
+    fric = f'condim="4" friction="{mu:.3f} 0.02 0.005" solref="0.004 1" solimp="0.9 0.95 0.001 0.5 2"'
     dt = 0.001 if obj["mode"] == "flex" else 0.002
     integ = 'integrator="implicitfast"' if obj["mode"] != "flex" else 'integrator="implicitfast" solver="CG" iterations="100"'
     W = max(1280, int(cams.get("cam_gs", {}).get("width", 0)))

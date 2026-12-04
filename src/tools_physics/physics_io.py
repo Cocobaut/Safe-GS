@@ -31,6 +31,8 @@ PHYS_DEFAULTS = {
     "mode": "articulated",        # articulated (3 hinged rigid segments, cloth-like) | flex (<flexcomp>) | rigid
     "sim_scale": 1.0,             # sim units per scene unit (scene units are NOT metres; teatime: 1 unit ~ 0.38 m)
     "object_mass": 0.065,
+    "friction": 1.2,              # sliding friction coefficient against table (overridden by YAML or --vlm-physics)
+    "vlm_estimate": False,        # True or --vlm-physics: estimate mode/mass/friction via VLM + mesh volume
     "n_segments": 8,              # articulated mode (hinged rigid strips + one continuous <skin> for the visual)
     "flex_grid": [6, 6, 2],       # flex mode
     "flex_young": 600.0,
