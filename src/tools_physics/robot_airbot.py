@@ -68,10 +68,15 @@ def plan(obj, grasp_part_vertices, lo, hi, lift_h, edge_y):
     # top, i.e. pad centre = z_top - PAD_DEPTH + 0.02 and endpoint = pad centre - 0.01
     pad_c = np.array([c[0], c[1], z_top - depth + 0.02])
     endpoint = pad_c - [0, 0, 0.010]
-    # base on the table between the object and the nearest edge (or at the edge if closer)
-    by = lo[1] - min(BASE_CLEAR + 0.12, max(edge_y, 0.12))
-    base = np.array([c[0], by, 0.0])
+    # Place base right at the table edge whenever physically reachable by the 0.56 m arm;
+    # if the table edge is beyond arm reach, push the base as close to the edge as IK allows.
     lift = max(lift_h, 0.15)
+    dz_grasp = max(0.0, endpoint[2] - 0.12)
+    max_reach_y = float(np.sqrt(max(0.54 ** 2 - dz_grasp ** 2, 0.24 ** 2))) - 0.04
+    edge_pos_y = lo[1] - max(edge_y, 0.08)
+    by = max(edge_pos_y, endpoint[1] - max_reach_y)
+    by = min(by, lo[1] - BASE_CLEAR)
+    base = np.array([c[0], by, 0.0])
     hover = endpoint + [0, 0, max(0.08, 0.6 * H)]
     wps = {"HOME": hover + [0, -0.08, 0.06], "HOVER": endpoint + [0, 0, max(0.08, 0.6 * H)], "GRASP": endpoint,
            "LIFT": endpoint + [0, 0, lift],
