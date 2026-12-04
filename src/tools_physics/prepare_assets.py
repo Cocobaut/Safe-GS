@@ -69,15 +69,17 @@ def main():
     hull = json.loads(Path(plane_file).read_text(encoding="utf-8")).get("hull_2d")
     if hull and np.cross(plane["e1"], plane["e2"]) @ n < 0:
         hull = [[a, -b] for a, b in hull]                           # hull_2d is in (e1, e2) coordinates
+    s = float(cfg["sim_scale"])
+    TV, TF, _ = mio.read_mesh(inp["table_mesh"])
     if hull:
-        a_uv, edge_dist = pio.nearest_edge_dir(hull, c_uv)
+        table_uvh = mio.to_uvh({**plane, "e2": e2}, TV[::max(1, len(TV) // 100000)])
+        a_uv, edge_dist = pio.nearest_edge_dir(hull, c_uv, table_uvh=table_uvh, h0=h0, sim_scale=s)
     else:
         a_uv, edge_dist = np.array([0.0, -1.0]), 0.0
     y_uv = -a_uv                                                    # sim +Y points away from the robot
     x_uv = np.array([y_uv[1], -y_uv[0]])
     Xw, Yw = x_uv[0] * e1 + x_uv[1] * e2, y_uv[0] * e1 + y_uv[1] * e2
     origin = mio.from_uvh({**plane, "e2": e2}, np.array([c_uv[0], c_uv[1], h0]))
-    s = float(cfg["sim_scale"])
     fr = pio.SimFrame(np.stack([Xw, Yw, n]), origin, s)
 
     # ------------------------------------------------------------------ 2. object mesh (step 15) + colours
@@ -153,7 +155,6 @@ def main():
         hang = 0.0
 
     # ------------------------------------------------------------------ 3. table mesh (step 13b) + 3DGS texture
-    TV, TF, _ = mio.read_mesh(inp["table_mesh"])
     TVs = fr.to_sim(TV)
     under = (np.abs(TVs[:, 0] - cx) <= 0.55 * W) & (np.abs(TVs[:, 1] - cy) <= 0.55 * D) & (TVs[:, 2] < 0.5 * H)
     TVs[under, 2] = np.clip(TVs[under, 2], -0.004 * s, 0.0)        # flat support under the object (z = 0 collider)

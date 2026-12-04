@@ -141,16 +141,39 @@ class SimFrame:
         return cls(d["R_sim_from_world"], d["origin_world"], d["sim_scale"])
 
 
-def nearest_edge_dir(hull_uv, p_uv):
-    """Unit 2D vector from p to the closest point of the polygon boundary, and that distance."""
+def nearest_edge_dir(hull_uv, p_uv, table_uvh=None, h0=0.0, sim_scale=1.0):
+    """Unit 2D vector from p to the closest OBSTACLE-FREE point of the polygon boundary, and that distance."""
     H = np.asarray(hull_uv, float)
     A, B = H, np.roll(H, -1, 0)
     AB = B - A
     t = np.clip(((p_uv - A) * AB).sum(1) / np.maximum((AB * AB).sum(1), 1e-12), 0, 1)
     Q = A + t[:, None] * AB
     d = np.linalg.norm(Q - p_uv, axis=1)
-    i = int(np.argmin(d))
-    return (Q[i] - p_uv) / max(d[i], 1e-9), float(d[i])
+    if table_uvh is None or len(table_uvh) == 0:
+        i = int(np.argmin(d))
+        return (Q[i] - p_uv) / max(d[i], 1e-9), float(d[i])
+    # Check obstacle clearance along each candidate edge direction (avoid burying robot in clutter/bear/chairs)
+    step = max(1, len(table_uvh) // 80000)
+    sub = table_uvh[::step]
+    rel = sub[:, :2] - p_uv[None, :]
+    above = (sub[:, 2] - h0) * sim_scale > 0.05  # >5 cm above tabletop
+    r_min, half_w = 0.12 / max(sim_scale, 1e-6), 0.16 / max(sim_scale, 1e-6)
+    best_i, best_score = 0, float("inf")
+    for idx in range(len(d)):
+        if d[idx] < 1e-6:
+            continue
+        u = (Q[idx] - p_uv) / d[idx]
+        v = np.array([-u[1], u[0]])
+        along = rel @ u
+        perp = np.abs(rel @ v)
+        in_corr = (along >= r_min) & (along <= d[idx]) & (perp <= half_w)
+        n_corr = int(in_corr.sum())
+        obs_frac = float((in_corr & above).sum()) / max(n_corr, 1)
+        # Strongly penalize corridors blocked by tall obstacles (>3% obstacle vertices)
+        score = float(d[idx]) * sim_scale + (3.0 * obs_frac if obs_frac > 0.03 else 0.0)
+        if score < best_score:
+            best_score, best_i = score, idx
+    return (Q[best_i] - p_uv) / max(d[best_i], 1e-9), float(d[best_i])
 
 
 # ---------------------------------------------------------------------------------------------------- gaussians
