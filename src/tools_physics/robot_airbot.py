@@ -72,7 +72,7 @@ def plan(obj, grasp_part_vertices, lo, hi, lift_h, edge_y):
     # if the table edge is beyond arm reach, push the base as close to the edge as IK allows.
     lift = max(lift_h, 0.15)
     dz_grasp = max(0.0, endpoint[2] - 0.12)
-    max_reach_y = float(np.sqrt(max(0.54 ** 2 - dz_grasp ** 2, 0.24 ** 2))) - 0.04
+    max_reach_y = float(np.sqrt(max(0.54 ** 2 - dz_grasp ** 2, 0.24 ** 2))) - 0.12
     edge_pos_y = lo[1] - max(edge_y, 0.08)
     by = max(edge_pos_y, endpoint[1] - max_reach_y)
     by = min(by, lo[1] - BASE_CLEAR)
