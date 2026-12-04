@@ -75,8 +75,14 @@ STEP_DIRS = {
 # Names used for scenes produced by the new runners (no "reuse")
 NEW_STEP_DIRS = {**STEP_DIRS, "0": "step0_colmap", "1": "step1_come_3dgs", "2": "step2_come_renders",
                  "3": "step3_object_reference"}
-# Other names found in real runs (teatime_napkin_v2 has step8_removal_virtual_cam without "_v2")
-ALT_STEP_DIRS = {"8": ("step8_removal_virtual_cam",)}
+# Other names found in real runs (teatime_napkin_v2 has step8_removal_virtual_cam without "_v2";
+# 15-step runs use step7/10/12/14 instead of step8/11/13/15)
+ALT_STEP_DIRS = {
+    "8": ("step8_removal_virtual_cam", "step7_removal_virtual_cam"),
+    "11": ("step10_inpaint_3dgs_come_loss",),
+    "13": ("step12_come_mesh",),
+    "15": ("step14_object_mesh_merge",),
+}
 
 
 OURS = "ours"                  # outputs/<dataset>/<method>/...: ours | CoMe | MILo | Inpaint360GS | NeRFiller
@@ -106,7 +112,11 @@ def find_plane(run_dir: Path | None = None) -> Path:
     """table_plane.json of a run: <run>/table_plane.json -> <run>/step13_come_mesh/table_plane.json
     -> src/tools_mesh/table_plane.json (teatime default)."""
     if run_dir is not None:
-        for cand in (Path(run_dir) / "table_plane.json", Path(run_dir) / "step13_come_mesh" / "table_plane.json"):
+        for cand in (
+            Path(run_dir) / "table_plane.json",
+            Path(run_dir) / "step13_come_mesh" / "table_plane.json",
+            Path(run_dir) / "step12_come_mesh" / "table_plane.json",
+        ):
             if cand.is_file():
                 return cand
     return SRC_DIR / "tools_mesh" / "table_plane.json"
