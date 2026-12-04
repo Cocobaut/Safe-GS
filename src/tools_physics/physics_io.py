@@ -27,6 +27,7 @@ SH_C0 = 0.28209479177387814
 
 # configs/datasets/*.yaml -> `physics:` block (defaults < scene < object) overrides these
 PHYS_DEFAULTS = {
+    "robot": "airbot_play",       # default robot across all datasets (airbot_play | serial)
     "mode": "articulated",        # articulated (3 hinged rigid segments, cloth-like) | flex (<flexcomp>) | rigid
     "sim_scale": 1.0,             # sim units per scene unit (scene units are NOT metres; teatime: 1 unit ~ 0.38 m)
     "object_mass": 0.065,

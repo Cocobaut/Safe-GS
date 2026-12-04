@@ -171,7 +171,7 @@ def main():
     edge_y = edge_dist * s - (0 - lo[1])                            # table edge beyond the near side of the object
     ee_clear = 0.02
     lift_h = hang + 0.3 * H + 0.15
-    if cfg.get("robot", "serial") == "airbot_play":
+    if cfg.get("robot", "airbot_play") == "airbot_play":
         import robot_airbot as ra
         if mode == "articulated":
             gv = V[(V[:, 1] >= obj["y_bounds"][0]) & (V[:, 1] <= obj["y_bounds"][1])]
@@ -302,7 +302,8 @@ def place_robot(grasp, lo, hi, lift_h, edge_y, floor_z, ee_clear):
 
 
 def make_cameras(fr, cams_json, lo, hi, lift_h, rob, want=None):
-    ext = float(max((hi - lo)[:2].max(), lift_h, rob["L1"]))
+    # Keep full robot arm + tabletop framed identically to teatime_napkin (~0.50m ext for L1=0.27) across all datasets
+    ext = float(max((hi - lo)[:2].max(), lift_h, 1.85 * rob["L1"]))
     T = np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lift_h + hi[2])])
     out = {}
     for name, pos in {"cam_side": T + 2.4 * ext * np.array([0.85, -0.45, 0.35]),
